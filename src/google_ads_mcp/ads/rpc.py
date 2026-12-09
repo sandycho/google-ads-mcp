@@ -38,7 +38,8 @@ from typing import Any
 from google.ads.googleads.client import GoogleAdsClient
 
 from google_ads_mcp.ads._errors import translate_errors
-from google_ads_mcp.errors import ValidationFailed
+from google_ads_mcp.ads.version import API_VERSION
+from google_ads_mcp.errors import GuardrailViolation, ValidationFailed
 from google_ads_mcp.types import CustomerId
 
 # Snake_case ⇄ StudlyCase. The SDK exposes StudlyCase service / type names
@@ -80,6 +81,7 @@ def invoke(
         ValidationFailed — unknown service/method, or unknown field in `params`.
         ApiError — anything the SDK would otherwise raise (translated).
     """
+    check_customer_id(params, customer_id)
     stub = _resolve_stub(client, service)
     rpc = getattr(stub, method, None)
     if rpc is None or not callable(rpc):
@@ -112,6 +114,14 @@ def invoke(
     label = f"Rpc[{service}.{method}, customer={customer_id}]"
     with translate_errors(label):
         return rpc(request=request)
+
+
+def check_customer_id(params: dict[str, Any], customer_id: CustomerId | None) -> None:
+    """Stop `params` from redirecting a call past the allowlisted customer."""
+    if customer_id is not None and params.get("customer_id", customer_id) != customer_id:
+        raise GuardrailViolation(
+            "params.customer_id differs from the customer_id argument; omit it from params."
+        )
 
 
 def _resolve_stub(client: GoogleAdsClient, service: str) -> Any:
@@ -204,9 +214,9 @@ def looks_read_only(method: str) -> bool:
     return method.startswith(_READ_PREFIXES)
 
 
-def _services_v24_dir() -> str:
-    """Path to the v24 services package — the source of truth for catalog."""
-    pkg = importlib.import_module("google.ads.googleads.v24.services")
+def _services_dir() -> str:
+    """Path to the services package — the source of truth for catalog."""
+    pkg = importlib.import_module(f"google.ads.googleads.{API_VERSION}.services")
     pkg_file = pkg.__file__
     if pkg_file is None:
         return ""
@@ -217,7 +227,7 @@ def _client_methods(service_dir_name: str) -> list[str]:
     """All public method names on `<service>.client.<*Client>`."""
     try:
         mod = importlib.import_module(
-            f"google.ads.googleads.v24.services.services.{service_dir_name}.client"
+            f"google.ads.googleads.{API_VERSION}.services.services.{service_dir_name}.client"
         )
     except ImportError:
         return []
@@ -258,11 +268,11 @@ def request_supports_validate_only(client: GoogleAdsClient, method: str) -> bool
 
 
 def catalog(client: GoogleAdsClient) -> list[RpcDescriptor]:
-    """Enumerate every public RPC on every v24 service.
+    """Enumerate every public RPC on every service.
 
     Static for the server's lifetime — call once at startup and cache.
     """
-    services_dir = _services_v24_dir()
+    services_dir = _services_dir()
     if not os.path.isdir(services_dir):
         return []
 
@@ -353,15 +363,13 @@ _TYPE_NAMES: dict[int, str] = {
     11: "message", 12: "bytes", 13: "uint32", 14: "enum", 15: "sfixed32",
     16: "sfixed64", 17: "sint32", 18: "sint64",
 }
-_LABEL_NAMES: dict[int, str] = {1: "OPTIONAL", 2: "REQUIRED", 3: "REPEATED"}
-
 
 def _field_descriptor_to_dict(f: Any) -> dict[str, Any]:
     """One proto field → JSON-Schema-ish dict."""
     out: dict[str, Any] = {
         "name": f.name,
         "type": _TYPE_NAMES.get(f.type, str(f.type)),
-        "label": _LABEL_NAMES.get(f.label, str(f.label)),
+        "label": "REPEATED" if f.is_repeated else "REQUIRED" if f.is_required else "OPTIONAL",
         "message_type": None,
         "enum_values": None,
     }

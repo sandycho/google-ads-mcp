@@ -113,6 +113,7 @@ def build_server(
         allowlist=allowlist,
         audit=audit,
         activity=activity_recorder,
+        allow_unpreviewed_writes=settings.allow_unpreviewed_writes,
     )
     register_accounts(mcp, allowlist=allowlist, activity=activity_recorder)
     register_schema(mcp, client=client, activity=activity_recorder)
