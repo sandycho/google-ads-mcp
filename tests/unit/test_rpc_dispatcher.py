@@ -210,11 +210,11 @@ def test_catalog_enumerates_real_services() -> None:
             # Real SDK request types — we just want the proto fields, not actual gRPC.
             from importlib import import_module
             for mod_name in (
-                "google.ads.googleads.v24.services.types.recommendation_service",
-                "google.ads.googleads.v24.services.types.keyword_plan_idea_service",
-                "google.ads.googleads.v24.services.types.invoice_service",
-                "google.ads.googleads.v24.services.types.experiment_service",
-                "google.ads.googleads.v24.services.types.google_ads_service",
+                "google.ads.googleads.v26.services.types.recommendation_service",
+                "google.ads.googleads.v26.services.types.keyword_plan_idea_service",
+                "google.ads.googleads.v26.services.types.invoice_service",
+                "google.ads.googleads.v26.services.types.experiment_service",
+                "google.ads.googleads.v26.services.types.google_ads_service",
             ):
                 try:
                     m = import_module(mod_name)
@@ -278,9 +278,9 @@ class _RealClient:
         from importlib import import_module
 
         for mod_name in (
-            "google.ads.googleads.v24.services.types.recommendation_service",
-            "google.ads.googleads.v24.services.types.keyword_plan_idea_service",
-            "google.ads.googleads.v24.services.types.invoice_service",
+            "google.ads.googleads.v26.services.types.recommendation_service",
+            "google.ads.googleads.v26.services.types.keyword_plan_idea_service",
+            "google.ads.googleads.v26.services.types.invoice_service",
         ):
             m = import_module(mod_name)
             if hasattr(m, name):

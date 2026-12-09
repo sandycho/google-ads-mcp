@@ -7,23 +7,23 @@ flow — allowlist check, validate-only, diff, pending. The LLM then calls
 `apply(mutate_id)` to commit.
 
 Layer-1 tools exist for the operations that benefit from a tight typed
-schema (USD-to-micros conversion, Literal enums, baked-in resource_name
+schema (amount-to-micros conversion, Literal enums, baked-in resource_name
 paths). The long tail of Google Ads operations goes through the generic
 Layer-2 `mutate` escape hatch.
 
-The one exception is `apply_recommendation`, which uses a different SDK
-endpoint (RecommendationService, not the GoogleAdsService.Mutate oneof)
-and therefore cannot route through `perform_mutate`. It's the only Layer-1
-tool that's a one-shot rather than two-phase.
+`apply_recommendation`, `batch_job` and `offline_user_data_job` change the
+account without preview/apply, so they register only when the operator opts
+in with `allow_unpreviewed_writes`.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
-from mcp.types import ToolAnnotations
+from mcp.types import AnyFunction, ToolAnnotations
 from pydantic import Field
 
 from google_ads_mcp.ads import _proto
@@ -33,11 +33,12 @@ from google_ads_mcp.errors import ValidationFailed
 from google_ads_mcp.observability.activity import ActivityRecorder, with_activity
 from google_ads_mcp.observability.audit import AuditEvent, AuditLogger
 from google_ads_mcp.safety.allowlist import CustomerAllowlist, check_customer_allowlist
+from google_ads_mcp.safety.defaults import pause_new_campaigns
 from google_ads_mcp.safety.pending import PendingStore
 from google_ads_mcp.tools._flow import perform_mutate
 from google_ads_mcp.types import ApplyResult, MutatePreview, Operation, RpcCall
 
-_USD_TO_MICROS = 1_000_000
+_MICROS_PER_UNIT = 1_000_000
 
 # Surfaced in every tool's input schema; rejects malformed IDs (dashes,
 # wrong length) before they hit the allowlist or SDK.
@@ -97,8 +98,57 @@ def register_layer1(
     allowlist: CustomerAllowlist,
     audit: AuditLogger,
     activity: ActivityRecorder,
+    allow_unpreviewed_writes: bool,
 ) -> None:
     """Register Layer 1 outcome tools."""
+
+    def _unpreviewed_tool(
+        annotations: ToolAnnotations, meta: dict[str, Any] | None = None
+    ) -> Callable[[AnyFunction], AnyFunction]:
+        if not allow_unpreviewed_writes:
+            return lambda fn: fn
+        return mcp.tool(annotations=annotations, meta=meta)
+
+    async def _audited_job_write(
+        customer_id: str,
+        service: str,
+        method: str,
+        params: dict[str, Any],
+        *,
+        request_has_customer_id: bool,
+    ) -> dict[str, Any]:
+        def record(outcome: Literal["ok", "api_error"], error: Exception | None) -> None:
+            audit.record(
+                AuditEvent(
+                    phase="apply",
+                    outcome=outcome,
+                    mutate_id=None,
+                    customer_id=customer_id,
+                    payload_kind="rpc_call",
+                    operations=None,
+                    rpc_call=RpcCall(service=service, method=method, params=params),
+                    resource_names=None,
+                    error_type=type(error).__name__ if error else None,
+                    error_message=str(error) if error else None,
+                    error_request_id=getattr(error, "request_id", None),
+                )
+            )
+
+        try:
+            response = await asyncio.to_thread(
+                rpc_impl.invoke,
+                client,
+                service,
+                method,
+                params,
+                customer_id=customer_id if request_has_customer_id else None,
+                validate_only=None,
+            )
+        except Exception as e:
+            record("api_error", e)
+            raise
+        record("ok", None)
+        return _proto.message_to_dict(response)
 
     async def _preview(customer_id: str, op: Operation) -> MutatePreview:
         return await asyncio.to_thread(
@@ -298,15 +348,18 @@ def register_layer1(
             str,
             Field(description="Full ad_group_criterion resource name."),
         ],
-        cpc_usd: Annotated[
+        cpc_amount: Annotated[
             float,
             Field(
                 gt=0,
-                description="New max CPC bid in USD. Converted to micros internally.",
+                description=(
+                    "New max CPC bid in the account currency (customer.currency_code), "
+                    "e.g. 0.25. Converted to micros internally."
+                ),
             ),
         ],
     ) -> MutatePreview:
-        """Preview a keyword CPC bid change. USD → micros internally.
+        """Preview a keyword CPC bid change, in the account currency.
 
         Sets `cpc_bid_micros` — the cash CPC bid. Campaigns using
         percent-CPC bidding strategies use a different field
@@ -321,7 +374,7 @@ def register_layer1(
             op="update",
             resource={
                 "resource_name": criterion_resource_name,
-                "cpc_bid_micros": round(cpc_usd * _USD_TO_MICROS),
+                "cpc_bid_micros": round(cpc_amount * _MICROS_PER_UNIT),
             },
             update_mask=["cpc_bid_micros"],
         )
@@ -351,15 +404,18 @@ def register_layer1(
                 ),
             ),
         ],
-        daily_amount_usd: Annotated[
+        daily_amount: Annotated[
             float,
             Field(
                 gt=0,
-                description="New daily budget in USD. Converted to micros internally.",
+                description=(
+                    "New daily budget in the account currency (customer.currency_code), "
+                    "e.g. 1.0. Converted to micros internally."
+                ),
             ),
         ],
     ) -> MutatePreview:
-        """Preview a daily budget change. USD is converted to micros internally.
+        """Preview a daily budget change, in the account currency.
 
         Sets `amount_micros`, the daily-spend field. Custom-period
         budgets (rare) use `total_amount_micros` instead — route those
@@ -370,7 +426,7 @@ def register_layer1(
             op="update",
             resource={
                 "resource_name": f"customers/{customer_id}/campaignBudgets/{budget_id}",
-                "amount_micros": round(daily_amount_usd * _USD_TO_MICROS),
+                "amount_micros": round(daily_amount * _MICROS_PER_UNIT),
             },
             update_mask=["amount_micros"],
         )
@@ -441,7 +497,7 @@ def register_layer1(
 
     # ---------------- recommendations ---------------------------------------
 
-    @mcp.tool(
+    @_unpreviewed_tool(
         annotations=ToolAnnotations(
             title="Apply Google Ads recommendation",
             readOnlyHint=False,
@@ -665,15 +721,11 @@ def register_layer1(
 
     # ---------------- async-job dispatchers ---------------------------------
 
-    @mcp.tool(
+    @_unpreviewed_tool(
         annotations=ToolAnnotations(
             title="Manage Google Ads batch job",
-            # Dispatcher: create/add/run touch state, status/results don't.
-            # destructiveHint=False because the destructive moment is run, and
-            # the LLM has already gone through preview/apply for each operation
-            # (or explicitly chose to assemble outside the safety flow).
             readOnlyHint=False,
-            destructiveHint=False,
+            destructiveHint=True,
             idempotentHint=False,
             openWorldHint=True,
         ),
@@ -745,16 +797,13 @@ def register_layer1(
         check_customer_allowlist(customer_id, allowlist=allowlist)
 
         if action == "create":
-            response = await asyncio.to_thread(
-                rpc_impl.invoke,
-                client,
+            return await _audited_job_write(
+                customer_id,
                 "batch_job_service",
                 "mutate_batch_job",
                 {"operation": {"create": {}}},
-                customer_id=customer_id,
-                validate_only=None,
+                request_has_customer_id=True,
             )
-            return _proto.message_to_dict(response)
 
         if resource_name is None:
             raise ValidationFailed(
@@ -767,35 +816,29 @@ def register_layer1(
                 raise ValidationFailed(
                     "action='add_operations' requires `operations` (a non-empty list)."
                 )
-            mutate_ops = [_operation_to_dict(op) for op in operations]
+            mutate_ops = [_operation_to_dict(op) for op in pause_new_campaigns(operations)]
             params: dict[str, Any] = {
                 "resource_name": resource_name,
                 "mutate_operations": mutate_ops,
             }
             if sequence_token is not None:
                 params["sequence_token"] = sequence_token
-            response = await asyncio.to_thread(
-                rpc_impl.invoke,
-                client,
+            return await _audited_job_write(
+                customer_id,
                 "batch_job_service",
                 "add_batch_job_operations",
                 params,
-                customer_id=None,  # request has no customer_id field
-                validate_only=None,
+                request_has_customer_id=False,
             )
-            return _proto.message_to_dict(response)
 
         if action == "run":
-            response = await asyncio.to_thread(
-                rpc_impl.invoke,
-                client,
+            return await _audited_job_write(
+                customer_id,
                 "batch_job_service",
                 "run_batch_job",
                 {"resource_name": resource_name},
-                customer_id=None,
-                validate_only=None,
+                request_has_customer_id=False,
             )
-            return _proto.message_to_dict(response)
 
         if action == "status":
             # batch_job is GAQL-queryable; we wrap the canonical "is it done?"
@@ -837,11 +880,11 @@ def register_layer1(
         )
         return _proto.message_to_dict(response)
 
-    @mcp.tool(
+    @_unpreviewed_tool(
         annotations=ToolAnnotations(
             title="Manage offline user data job",
             readOnlyHint=False,
-            destructiveHint=False,
+            destructiveHint=True,
             idempotentHint=False,
             openWorldHint=True,
         ),
@@ -902,16 +945,13 @@ def register_layer1(
                 raise ValidationFailed(
                     "action='create' requires `job` (the OfflineUserDataJob payload)."
                 )
-            response = await asyncio.to_thread(
-                rpc_impl.invoke,
-                client,
+            return await _audited_job_write(
+                customer_id,
                 "offline_user_data_job_service",
                 "create_offline_user_data_job",
                 {"job": job},
-                customer_id=customer_id,
-                validate_only=None,
+                request_has_customer_id=True,
             )
-            return _proto.message_to_dict(response)
 
         if resource_name is None:
             raise ValidationFailed(
@@ -924,9 +964,8 @@ def register_layer1(
                 raise ValidationFailed(
                     "action='add_operations' requires `operations` (non-empty list)."
                 )
-            response = await asyncio.to_thread(
-                rpc_impl.invoke,
-                client,
+            return await _audited_job_write(
+                customer_id,
                 "offline_user_data_job_service",
                 "add_offline_user_data_job_operations",
                 {
@@ -934,22 +973,17 @@ def register_layer1(
                     "operations": operations,
                     "enable_partial_failure": enable_partial_failure,
                 },
-                customer_id=None,
-                validate_only=None,
+                request_has_customer_id=False,
             )
-            return _proto.message_to_dict(response)
 
         if action == "run":
-            response = await asyncio.to_thread(
-                rpc_impl.invoke,
-                client,
+            return await _audited_job_write(
+                customer_id,
                 "offline_user_data_job_service",
                 "run_offline_user_data_job",
                 {"resource_name": resource_name},
-                customer_id=None,
-                validate_only=None,
+                request_has_customer_id=False,
             )
-            return _proto.message_to_dict(response)
 
         # action == "status" — GAQL on offline_user_data_job
         from google_ads_mcp.ads import gaql as _gaql

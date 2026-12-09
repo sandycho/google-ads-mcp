@@ -1,6 +1,6 @@
 """`gads-rpc-catalog://` resource.
 
-Flat list of every public RPC on every v24 service the SDK ships, with
+Flat list of every public RPC on every service the SDK ships, with
 hints the LLM needs before calling `call_read_rpc` / `call_mutate_rpc`:
 
 - `read_only`: heuristic — get_/list_/search/generate_/suggest_/fetch_

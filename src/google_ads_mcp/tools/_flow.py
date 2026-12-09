@@ -24,6 +24,8 @@ from google_ads_mcp.errors import ApiError, GuardrailViolation, ValidationFailed
 from google_ads_mcp.observability.audit import AuditEvent, AuditLogger
 from google_ads_mcp.safety import diff
 from google_ads_mcp.safety.allowlist import CustomerAllowlist, check_customer_allowlist
+from google_ads_mcp.safety.defaults import pause_new_campaigns, pause_new_campaigns_in_rpc
+from google_ads_mcp.safety.gated import check_method_allowed, check_operations_allowed
 from google_ads_mcp.safety.pending import PendingStore
 from google_ads_mcp.types import (
     CustomerId,
@@ -44,14 +46,18 @@ def perform_mutate(
     allowlist: CustomerAllowlist,
     pending: PendingStore,
     audit: AuditLogger,
+    allow_unpreviewed_writes: bool = False,
 ) -> MutatePreview:
     """Run the full Layer-2 mutate flow synchronously.
 
     Callers wrap this in `asyncio.to_thread`; the function itself is sync.
     """
+    operations = pause_new_campaigns(operations)
+
     # --- guardrails ---------------------------------------------------------
     try:
         check_customer_allowlist(customer_id, allowlist=allowlist)
+        check_operations_allowed(operations, allow_unpreviewed_writes=allow_unpreviewed_writes)
     except GuardrailViolation as e:
         audit.record(_event_error("preview", "guardrail_rejection", e, customer_id, operations))
         raise
@@ -130,6 +136,7 @@ def perform_mutate_rpc(
     allowlist: CustomerAllowlist,
     pending: PendingStore,
     audit: AuditLogger,
+    allow_unpreviewed_writes: bool = False,
 ) -> MutatePreview:
     """Run the preview phase for a mutating RPC.
 
@@ -146,8 +153,12 @@ def perform_mutate_rpc(
     available — passed in rather than re-introspected so the dispatch path
     is testable without a live SDK.
     """
+    rpc_call = pause_new_campaigns_in_rpc(rpc_call)
+
     try:
         check_customer_allowlist(customer_id, allowlist=allowlist)
+        check_method_allowed(rpc_call.method, allow_unpreviewed_writes=allow_unpreviewed_writes)
+        rpc_impl.check_customer_id(rpc_call.params, customer_id)
     except GuardrailViolation as e:
         audit.record(_event_error_rpc("preview", "guardrail_rejection", e, customer_id, rpc_call))
         raise

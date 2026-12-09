@@ -13,6 +13,7 @@ from typing import Any
 
 from google.ads.googleads.client import GoogleAdsClient
 
+from google_ads_mcp.ads.version import API_VERSION
 from google_ads_mcp.auth.credentials import Credentials
 
 
@@ -51,6 +52,6 @@ def build_client(creds: Credentials) -> GoogleAdsClient:
     }
     if creds.login_customer_id is not None:
         config["login_customer_id"] = creds.login_customer_id
-    client = GoogleAdsClient.load_from_dict(config)
+    client = GoogleAdsClient.load_from_dict(config, version=API_VERSION)
     _silence_sdk_request_log()
     return client

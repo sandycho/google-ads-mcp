@@ -153,7 +153,7 @@ def register_layer2(
             ),
         ],
     ) -> dict[str, Any]:
-        """Generic read-only RPC against any v24 Google Ads service.
+        """Generic read-only RPC against any Google Ads service.
 
         Covers the long tail of read RPCs that don't fit GAQL — keyword
         ideas, reach forecasts, audience insights, benchmarks, suggestions,
@@ -234,6 +234,7 @@ def register_layer2(
             allowlist=allowlist,
             pending=pending,
             audit=audit,
+            allow_unpreviewed_writes=settings.allow_unpreviewed_writes,
         )
 
     @mcp.tool(
@@ -287,7 +288,7 @@ def register_layer2(
             ),
         ],
     ) -> MutatePreview:
-        """Preview a write-side RPC against any v24 Google Ads service.
+        """Preview a write-side RPC against any Google Ads service.
 
         Covers the long tail of mutating RPCs that don't fit the unified
         `MutateOperation` shape — recommendation apply/dismiss, experiment
@@ -316,6 +317,7 @@ def register_layer2(
             allowlist=allowlist,
             pending=pending,
             audit=audit,
+            allow_unpreviewed_writes=settings.allow_unpreviewed_writes,
         )
 
     @mcp.tool(

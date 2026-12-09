@@ -68,4 +68,7 @@ class Settings(BaseSettings):
     # Mutate preview TTL — invariant about preview freshness, not policy.
     mutate_id_ttl_seconds: int = Field(default=900, gt=0)  # 15 minutes
 
+    # Off by default: these writes change the account without a faithful preview.
+    allow_unpreviewed_writes: bool = False
+
     log_level: LogLevel = "INFO"

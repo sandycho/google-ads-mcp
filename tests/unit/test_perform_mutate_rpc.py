@@ -54,7 +54,7 @@ def _allowlist(allowed: tuple[str, ...]) -> CustomerAllowlist:
 def _rpc() -> RpcCall:
     return RpcCall(
         service="recommendation_service",
-        method="apply_recommendation",
+        method="dismiss_recommendation",
         params={"resource_name": "customers/1234567890/recommendations/abc"},
     )
 
@@ -95,7 +95,7 @@ def test_perform_mutate_rpc_skips_validate_when_unsupported(monkeypatch) -> None
     assert audit.events[0].outcome == "ok"
     assert audit.events[0].payload_kind == "rpc_call"
     assert audit.events[0].rpc_call is not None
-    assert audit.events[0].rpc_call.method == "apply_recommendation"
+    assert audit.events[0].rpc_call.method == "dismiss_recommendation"
 
 
 def test_perform_mutate_rpc_round_trips_when_supported(monkeypatch) -> None:  # type: ignore[no-untyped-def]
